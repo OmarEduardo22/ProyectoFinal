@@ -1,4 +1,3 @@
-
 @php
     $esEntrada = $tipo === 'entrada';
     $titulo = $esEntrada ? 'Registrar entrada' : 'Registrar salida';
@@ -689,7 +688,13 @@ window.addEventListener('load', () => {
     input.focus();
 });
 
-document.addEventListener('click', () => {
+// Recuperar el foco del lector solo cuando se hace clic
+// fuera de enlaces, botones y otros elementos interactivos.
+document.addEventListener('click', (event) => {
+    if (event.target.closest('a, button, input, select, textarea, form')) {
+        return;
+    }
+
     input.focus();
 });
 </script>

@@ -6,8 +6,11 @@ use App\Models\Asistencia;
 use App\Models\Estudiante;
 use App\Models\Marcador;
 use App\Models\Configuracion;
+use App\Services\SmsService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Carbon\Carbon;
 
 class AsistenciaController extends Controller
 {
@@ -159,18 +162,21 @@ class AsistenciaController extends Controller
             ->with('success', 'Registro de asistencia eliminado correctamente.');
     }
 
-    public function registrarEntrada(Request $request)
+    public function registrarEntrada(Request $request, SmsService $smsService)
     {
-        return $this->procesarRegistro($request, 'entrada');
+        return $this->procesarRegistro($request, 'entrada', $smsService);
     }
 
     public function registrarSalida(Request $request)
     {
-        return $this->procesarRegistro($request, 'salida');
+        return $this->procesarRegistro($request, 'salida', null);
     }
 
-    private function procesarRegistro(Request $request, string $tipo)
-    {
+    private function procesarRegistro(
+        Request $request,
+        string $tipo,
+        ?SmsService $smsService
+    ) {
         $datos = $request->validate([
             'codigo' => 'required|string|max:50',
             'marcador_codigo' => 'required|string|max:50',
@@ -294,6 +300,63 @@ class AsistenciaController extends Controller
                 'success' => false,
                 'message' => $resultado['message'],
             ], $resultado['status']);
+        }
+
+        // Enviar SMS en todas las entradas registradas,
+        // independientemente de si el estudiante llegó tarde o temprano.
+        if ($tipo === 'entrada' && $smsService !== null) {
+            try {
+                $telefonos = $estudiante->encargados()
+                    ->where('encargados.activo', true)
+                    ->whereNotNull('encargados.telefono')
+                    ->pluck('encargados.telefono')
+                    ->filter(fn ($telefono) => trim((string) $telefono) !== '')
+                    ->unique()
+                    ->values()
+                    ->all();
+
+                Log::info('Preparando SMS de entrada.', [
+                    'estudiante_id' => $estudiante->id,
+                    'estado_asistencia' => $resultado['asistencia']->estado,
+                    'cantidad_telefonos' => count($telefonos),
+                    'telefonos' => $telefonos,
+                ]);
+
+                if (!empty($telefonos)) {
+                    $hora = Carbon::parse(
+                        $resultado['asistencia']->hora_entrada
+                    )->format('h:i A');
+
+                    $nombreCompleto = trim(
+                        $estudiante->nombre . ' ' . $estudiante->apellido
+                    );
+
+                    $envio = $smsService->enviar(
+                        $telefonos,
+                        [
+                            $nombreCompleto,
+                            'entrada',
+                            $hora,
+                        ]
+                    );
+
+                    Log::info('Resultado del envío de SMS de entrada.', [
+                        'estudiante_id' => $estudiante->id,
+                        'estado_asistencia' => $resultado['asistencia']->estado,
+                        'resultado' => $envio,
+                    ]);
+                } else {
+                    Log::warning('No se enviaron SMS porque el estudiante no tiene teléfonos de encargados activos.', [
+                        'estudiante_id' => $estudiante->id,
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                Log::error('Error al enviar SMS de entrada.', [
+                    'estudiante_id' => $estudiante->id,
+                    'estado_asistencia' => $resultado['asistencia']->estado,
+                    'error' => $e->getMessage(),
+                ]);
+            }
         }
 
         return response()->json([
